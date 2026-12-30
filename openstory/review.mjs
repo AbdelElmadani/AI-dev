@@ -30,6 +30,38 @@ const hash = data => createHash('sha256').update(data).digest('hex');
 function stop(reason) { throw new Error(reason); }
 if (!['--reviewed-fictional','--undo','--check'].includes(mode))
   stop('Run with --check, --reviewed-fictional image.png [more images], or --undo.');
+const recoveryMarker = '// Local review recovery v3';
+function addRecovery(source) {
+  const before = `export async function uploadRightsOnRecord(
+  scopedDb: UploadRightsReader,
+  url: string
+): Promise<UploadRights | null> {
+  const row = await latestRow(scopedDb, url);
+  return row ? rightsFromRow(row) : null;
+}`;
+  const after = `${recoveryMarker}
+// The UI reads this before checking the workflow status. Recover an exact
+// operator-reviewed local still even if the workflow ended without a verdict.
+export async function uploadRightsOnRecord(
+  scopedDb: LikenessCheckDb,
+  url: string
+): Promise<UploadRights | null> {
+  requireCheckable(url, scopedDb.organizationId);
+  const row = await latestRow(scopedDb, url);
+  if (row) return rightsFromRow(row);
+  const digest = await reviewedDigest(url);
+  if (!digest) return null;
+  const concurrent = await latestRow(scopedDb, url);
+  if (concurrent) return rightsFromRow(concurrent);
+  await record(scopedDb, url, LOCAL_FICTION, 'sha256:' + digest, {});
+  const written = await latestRow(scopedDb, url);
+  if (!written) throw new ValidationError('Local review was not saved. Check local database access.');
+  return rightsFromRow(written);
+}`;
+  if (source.includes(after)) return source;
+  if (source.split(before).length !== 2) stop('Unsupported upload-rights.ts. Nothing changed.');
+  return source.replace(before,after);
+}
 const original = readFileSync(target,'utf8');
 const eol = original.includes('\r\n') ? '\r\n' : '\n';
 let src = original.replaceAll('\r\n','\n');
@@ -68,17 +100,18 @@ if (src.includes(marker)) {
   for (const [id,size] of all)
     if (!/^[a-f0-9]{64}$/.test(id) || !Number.isSafeInteger(size) || size<1 || size>16*1024*1024)
       stop('Unexpected review entry.');
+  const migrated = addRecovery(src).replaceAll("\n",eol);
   if (mode === '--check') {
-    console.log('Installed. Reviewed files:',all.size);
+    console.log(migrated === original ? 'Recovery v3 installed.' : 'Upgrade ready. Run --pick.', 'Reviewed files:',all.size);
     process.exit(0);
   }
   const initial = all.size;
   for (const [id,size] of reviewed) all.set(id,size);
-  if (all.size===initial) {
+  if (all.size===initial && migrated===original) {
     console.log('These files are already on the review list. No changes.');
     process.exit(0);
   }
-  const updated = original.replace(matches[0][0],matches[0][0].replace(list,JSON.stringify([...all])));
+  const updated = migrated.replace(matches[0][0],matches[0][0].replace(list,JSON.stringify([...all])));
   if (original !== readFileSync(target,'utf8') || metadata !== readFileSync(backup,'utf8'))
     stop('Another process changed the files. No changes made.');
   writeFileSync(backup+'.previous',metadata,{mode:0o600});
@@ -91,7 +124,7 @@ if (src.includes(marker)) {
     writeFileSync(backup,metadata);
     throw err;
   }
-  console.log('Added',all.size-initial,'file(s). Total:',all.size,'Restart the dev server and upload the same files.');
+  console.log('Recovery v3 installed. Added',all.size-initial,'file(s). Total:',all.size,'Restart the dev server and upload the same files.');
   process.exit(0);
 }
 function replaceOnce(before, after) {
@@ -135,6 +168,8 @@ replaceOnce('row.statementVersion !== LIKENESS_CLEARED_V1.version',`row.statemen
       !(import.meta.env.DEV && isLocalStorageServing() && row.statementVersion === LOCAL_FICTION.version)`);
 replaceOnce('  const analysis = await analyzeUpload(opts);',`  const digest = await reviewedDigest(opts.url);
   if (digest) {
+    const concurrent = await latestRow(opts.scopedDb, opts.url);
+    if (concurrent) return rightsFromRow(concurrent);
     await record(opts.scopedDb, opts.url, LOCAL_FICTION, 'sha256:' + digest, opts.request);
     return { status: 'cleared' };
   }
@@ -144,10 +179,11 @@ if (!src.includes(`  requireCheckable(opts.url, opts.scopedDb.organizationId);
   if (existing) return rightsFromRow(existing);
   const digest = await reviewedDigest(opts.url);`)) stop('Unsupported guard layout.');
 if (mode==='--check') {
+  addRecovery(src);
   console.log('Source anchors match. No changes written.');
   process.exit(0);
 }
-const patched=src.replaceAll('\n',eol);
+const patched=addRecovery(src).replaceAll('\n',eol);
 writeFileSync(backup,JSON.stringify({path:resolve(target),original,patched:hash(patched)}),{mode:0o600});
 writeFileSync(target,patched);
 console.log('Installed local review for '+reviewed.size+' distinct files. Restart the dev server and upload the same files again.');
