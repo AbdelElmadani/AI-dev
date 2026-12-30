@@ -15,7 +15,7 @@ if ((!mode || mode === '--pick') && process.platform === 'win32') {
     $p.Multiselect = $true
     $p.Filter = 'Images|*.png;*.jpg;*.jpeg;*.webp'
     if ($p.ShowDialog() -ne 'OK') { exit 0 }
-    $msg = 'I reviewed these ' + $p.FileNames.Count + ' files. They are fictional, depict no identifiable real person, and I have rights to use them. Install local review?'
+    $msg = 'I reviewed these ' + $p.FileNames.Count + ' files. They are fictional, depict no identifiable real person, and I have rights to use them. Add these files to local review?'
     if ([System.Windows.Forms.MessageBox]::Show($msg,'OpenStory local review','YesNo') -eq 'Yes') {
       $p.FileNames | ConvertTo-Json -Compress
     }
@@ -42,7 +42,7 @@ if (mode === '--undo') {
   console.log('Original source restored. Restart OpenStory. Existing ledger entries remain.');
   process.exit(0);
 }
-if (src.includes(marker)) stop('Already installed. Use --undo before changing the list.');
+
 const reviewed = new Map();
 for (const file of files) {
   const stat = statSync(file);
@@ -55,6 +55,45 @@ for (const file of files) {
   reviewed.set(hash(b),b.length);
 }
 if (mode==='--reviewed-fictional' && !reviewed.size) stop('Specify the exact reviewed files.');
+if (src.includes(marker)) {
+  const metadata = readFileSync(backup,'utf8');
+  const saved = JSON.parse(metadata);
+  if (saved.path !== resolve(target) || hash(original) !== saved.patched ||
+      typeof saved.original !== 'string' || saved.original.includes(marker))
+    stop('Source or backup mismatch. No changes made.');
+  const matches = [...original.matchAll(/^const reviewedFiles = new Map<string, number>\((\[.*\])\);/gm)];
+  if (matches.length !== 1) stop('Unrecognized review list. No changes made.');
+  const list = matches[0][1];
+  const all = new Map(JSON.parse(list));
+  for (const [id,size] of all)
+    if (!/^[a-f0-9]{64}$/.test(id) || !Number.isSafeInteger(size) || size<1 || size>16*1024*1024)
+      stop('Unexpected review entry.');
+  if (mode === '--check') {
+    console.log('Installed. Reviewed files:',all.size);
+    process.exit(0);
+  }
+  const initial = all.size;
+  for (const [id,size] of reviewed) all.set(id,size);
+  if (all.size===initial) {
+    console.log('These files are already on the review list. No changes.');
+    process.exit(0);
+  }
+  const updated = original.replace(matches[0][0],matches[0][0].replace(list,JSON.stringify([...all])));
+  if (original !== readFileSync(target,'utf8') || metadata !== readFileSync(backup,'utf8'))
+    stop('Another process changed the files. No changes made.');
+  writeFileSync(backup+'.previous',metadata,{mode:0o600});
+  writeFileSync(backup+'.previous-source',original,{mode:0o600});
+  try {
+    writeFileSync(target,updated);
+    writeFileSync(backup,JSON.stringify({...saved,patched:hash(updated)}));
+  } catch(err) {
+    writeFileSync(target,original);
+    writeFileSync(backup,metadata);
+    throw err;
+  }
+  console.log('Added',all.size-initial,'file(s). Total:',all.size,'Restart the dev server and upload the same files.');
+  process.exit(0);
+}
 function replaceOnce(before, after) {
   if (src.split(before).length !== 2) stop('Unsupported OpenStory version. No changes made: '+before);
   src=src.replace(before,()=>after);
