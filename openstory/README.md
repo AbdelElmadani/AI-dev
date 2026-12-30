@@ -1,3 +1,45 @@
+# V4 • Automatic local reference folders
+
+Use on a private, single-operator development checkout with V3 already installed. This is opt-in and applies to this checkout, not a particular sequence. Do not use on a shared machine, shared database or public server. No scheduled task, external service, generation or API key is needed.
+
+**One-time setup.** Stop OpenStory. From its source root in Windows PowerShell run:
+
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'OpenStoryReview'
+New-Item -ItemType Directory -Force $dir | Out-Null
+$script = Join-Path $dir 'folders.mjs'
+Invoke-WebRequest 'https://raw.githubusercontent.com/AbdelElmadani/AI-dev/7dd3db08bb367603cab7b5c98c2d9c7e42fc73aa/openstory/folders.mjs' -OutFile $script
+node $script --enable
+if ($LASTEXITCODE -ne 0) { throw 'Check V3 installation before proceeding.' }
+```
+
+**Launcher integration.** Keep your current OpenStory working directory, development command, port and environment. Run the watcher once alongside that process, from the same checkout. For a PowerShell launcher wrap its existing blocking dev command in try/finally as below. Do not start a second server. If the launcher starts a detached server, tie watcher lifetime to that server instead. Avoid duplicate watchers.
+
+```powershell
+$script = Join-Path $env:LOCALAPPDATA 'OpenStoryReview\folders.mjs'
+node $script --sync
+if ($LASTEXITCODE -ne 0) { throw 'Review sync failed.' }
+$watch = Start-Process node -ArgumentList @(('"' + $script + '"'), '--watch') -WorkingDirectory (Get-Location).Path -PassThru -WindowStyle Minimized
+try {
+    bun run dev  # use your existing blocking dev command here
+} finally {
+    if (!$watch.HasExited) { $watch.Kill() }
+}
+```
+
+**Your choice of folder is your authorization.** Manually save only your authorized files directly into these two dedicated directories. Do not link, bulk import, sync downloads, or let other users write there.
+
+- `%USERPROFILE%\OpenStory-Approved\Artwork` — your authorized fictional artwork and locations without identifiable real people.
+- `%USERPROFILE%\OpenStory-Approved\MyFace` — your own likeness only. Placing an image here authorizes its use for your film. Registered as a real likeness under a separate local owner record. Never place third-party portraits here.
+
+Wait for indexing (normally a few seconds), then upload the exact same file in the existing OpenStory page. PNG, JPEG and WebP, 16 MiB maximum per file. If the dev server does not pick up source changes, restart it once. No per-image picker. The watcher writes only a local fingerprint index to src/cast/server/local-still-review.generated.ts. Never commit this or patched sources. Changes can trigger Vite reloads. Outside files keep the existing flow, which may contact a provider. Existing ledger decisions take precedence. Removing a file updates the index but cannot revoke records already made.
+
+**Rollback.** Stop both processes, undo the launcher integration and run `node "$env:LOCALAPPDATA\OpenStoryReview\folders.mjs" --undo` from the checkout. V3 is restored. Existing local-only V4 records may require fresh uploads after rollback. Never run the V3 installer while V4 is enabled.
+
+Tested on a local fixture with simulated storage and ledger, including watcher additions and rollback. Windows startup and actual OpenStory uploads still require verification.
+
+---
+
 # Local OpenStory review for fictional stills
 
 For a personal Windows development checkout with Git, PowerShell and Node 20+. This is an installer, not a copy of OpenStory. It edits src/cast/server/upload-rights.ts. It does not change API keys, credits or generation prices.
