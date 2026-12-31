@@ -1,0 +1,30 @@
+import {patch} from './simple.mjs';
+import {readFileSync} from 'node:fs';
+import {stripTypeScriptTypes} from 'node:module';
+import assert from 'node:assert/strict';
+const [r,c]=patch(...process.argv.slice(2).map(f=>readFileSync(f,'utf8').replaceAll('\r\n','\n')));
+const js=t=>stripTypeScriptTypes(t).replaceAll('import.meta.env.DEV','dev').replaceAll('export ','');
+js(r); js(c);
+const part=(s,a,b)=>s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a)));
+const body=js(part(r,'// Simple Studio','/**\n * Write the classifier')+part(r,'export async function classifyUpload','/** Record the portrait')+part(r,'export async function requireUploadRights(','/**\n * Signed or detected')+part(c,'export async function startCheckForStoredUpload','type CheckRun').split('type ')[0].split('interface ')[0].split('/**')[0]);
+let dev=true,local=true,row,vision=0,runs=0;
+const LIKENESS_CLEARED_V1={version:'clear'},LIKENESS_DETECTED_V1={version:'human'},PORTRAIT_RIGHTS_V1={version:'signed'},isLocalStorageServing=()=>local,r2KeyFromUrl=x=>x.slice(4),mediaUrlHasTraversal=x=>x.includes('..'),getExtensionFromUrl=x=>x.split('.').pop(),requireCheckable=u=>{if(u.includes('foreign'))throw Error('foreign')},latestRow=async()=>row,sha256Hex=async()=>'',statementHash=async()=>'',AttestationRequiredError=Error,analyzeUpload=async()=>{vision++;throw Error('vision')},checksOnUpload=()=>true,getPublicUrl=(b,p)=>p,startUploadCheck=async()=>{runs++};
+const api=eval('(()=>{'+body+';return {classifyUpload,requireUploadRights,startCheckForStoredUpload}})()');
+const db={organizationId:'test',compliance:{attestations:{record:async v=>{row=v}}}};
+const call=url=>api.classifyUpload({url,scopedDb:db});
+for(const ext of ['jpg','jpeg','png','WEBP']){
+ const url='/r2/test.'+ext;row=null;
+ await api.startCheckForStoredUpload({contentType:'image/png',path:url});
+ assert.equal((await call(url)).status,'cleared');
+ assert.equal(row.statementVersion,'local-unclassified-v1');
+ assert.equal((await api.requireUploadRights(db,[url])).get(url).depictsRealPerson,true);
+}
+assert.equal(vision,0);assert.equal(runs,0);
+dev=false;await assert.rejects(call('/r2/test.png'),/Private/);
+row=null;await assert.rejects(call('/r2/test.png'),/vision/);
+dev=true;local=false;await assert.rejects(call('/r2/test.png'),/vision/);
+local=true;
+for(const u of ['https://example.org/f.png','/r2/test.mp4','/r2/../test.png'])await assert.rejects(call(u),/vision/);
+await assert.rejects(call('/r2/foreign.png'),/foreign/);
+row={statementVersion:'human'};assert.equal((await call('/r2/test.png')).status,'needs_portrait');
+console.log('Local imports, workflow, model routing, existing records, ownership and scope tests passed');
