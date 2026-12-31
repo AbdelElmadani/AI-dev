@@ -20,6 +20,44 @@ function replace(p,s){
  writeFileSync(temp,s,{flag:'wx',mode:0o600});
  try{renameSync(temp,p)}finally{if(existsSync(temp))unlinkSync(temp)}
 }
+// Only print fixed labels. Provider errors sometimes echo user or key details.
+function reason(status,body){
+ const msg=[body?.error?.message,body?.message,body?.error,body?.detail,body?.code]
+   .filter(v=>typeof v==='string').join(' ');
+ if(/credits?|billing|spending limit|payment method|license|balance/i.test(msg))return 'BILLING_OR_LICENSE';
+ if(/invalid api key|invalid token|incorrect api key|expired|revoked/i.test(msg)||status===401)return 'AUTH';
+ if(/permission|forbidden|not authorized|not allowed|scope|access denied/i.test(msg)||status===403)return 'PERMISSION';
+ if(status===429)return 'RATE_LIMIT';
+ if(status>=500)return 'PROVIDER_ERROR';
+ return 'REQUEST';
+}
+async function verifyLite(key){
+ const reports=[];
+ let listed=false;
+ for(const path of ['models','video-generation-models']){
+   const url='https://api.grok.com/v1/'+path;
+   let res,body;
+   try{
+     res=await fetch(url,{method:'GET',headers:{Accept:'application/json',Authorization:'Bearer '+key},redirect:'error',signal:AbortSignal.timeout(20000)});
+     body=await res.json().catch(()=>null);
+   }catch{
+     throw Error('xAI network, redirect or timeout error. No changes.');
+   }
+   if(res.ok){
+     const rows=Array.isArray(body?.data)?body.data:body?.models;
+     if(Array.isArray(rows)){
+       if(rows.some(x=>x?.id===model))return;
+       listed=true;
+       reports.push(path+' HTTP '+res.status+' LITE_NOT_LISTED');
+     }else reports.push(path+' HTTP '+res.status+' UNKNOWN_FORMAT');
+   }else{
+     const why=reason(res.status,body);
+     reports.push(path+' HTTP '+res.status+' '+why);
+     if(['AUTH','BILLING_OR_LICENSE','RATE_LIMIT','PROVIDER_ERROR'].includes(why))break;
+   }
+ }
+ throw Error(reports.join(' | ')+(listed?' Check Lite availability.':'')+' No changes.');
+}
 async function run(){
  const undo=process.argv[2]==='--undo';
  process.chdir(join(homedir(),'OpenStory-Simple','app'));
@@ -51,10 +89,7 @@ async function run(){
    if(ids.length>1)throw Error('Duplicate key settings');
    const entry='XAI_API_KEY='+key;
    if(ids.length)lines[ids[0]]=entry;else lines.push(entry,'');
-   const res=await fetch('https://api.x.ai/v1/video-generation-models',{headers:{Authorization:'Bearer '+key},redirect:'error',signal:AbortSignal.timeout(20000)});
-   if(!res.ok)throw Error('xAI model list HTTP '+res.status+'. No changes.');
-   const models=(await res.json()).models;
-   if(!Array.isArray(models)||!models.some(x=>x.id===model))throw Error('Lite not listed for this key. No changes.');
+   await verifyLite(key);
    plan.push([p,s,lines.join(s.includes('\r\n')?'\r\n':'\n')]);
  }
  const done=[];
